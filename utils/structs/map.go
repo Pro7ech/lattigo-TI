@@ -4,8 +4,9 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 
-	"github.com/tuneinsight/lattigo/v6/utils"
 	"github.com/tuneinsight/lattigo/v6/utils/buffer"
 	"golang.org/x/exp/constraints"
 )
@@ -52,13 +53,14 @@ func (m *Map[K, T]) WriteTo(w io.Writer) (n int64, err error) {
 
 		var inc int64
 
-		/* #nosec G115 -- marshalling support size of type uint32 only */
 		if inc, err = buffer.WriteUint32(w, uint32(len(*m))); err != nil {
 			return n + inc, err
 		}
 		n += inc
 
-		for _, key := range utils.GetSortedKeys(*m) {
+		keys := slices.Sorted(maps.Keys(*m))
+
+		for _, key := range keys {
 
 			if inc, err = buffer.WriteUint64(w, uint64(key)); err != nil {
 				return n + inc, err
@@ -111,7 +113,6 @@ func (m *Map[K, T]) ReadFrom(r io.Reader) (n int64, err error) {
 			*m = make(Map[K, T], size)
 		}
 
-		/* #nosec G115 -- library requires 64-bit system -> int = int64 */
 		for i := 0; i < int(size); i++ {
 
 			var key uint64

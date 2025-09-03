@@ -4,7 +4,7 @@ package ring
 // of Z_Q[X+X^-1]/(X^2N + 1) to full representation in Z_Q[X]/(X^2N+1).
 // Requires degree(polyConjugateInvariant) = 2*degree(polyStandard).
 // Requires that polyStandard and polyConjugateInvariant share the same moduli.
-func (r Ring) UnfoldConjugateInvariantToStandard(polyConjugateInvariant, polyStandard Poly) {
+func (r RNSRing) UnfoldConjugateInvariantToStandard(polyConjugateInvariant, polyStandard RNSPoly) {
 
 	// Sanity check
 	if 2*polyConjugateInvariant.N() != polyStandard.N() {
@@ -13,8 +13,8 @@ func (r Ring) UnfoldConjugateInvariantToStandard(polyConjugateInvariant, polySta
 
 	N := polyConjugateInvariant.N()
 
-	for i := 0; i < r.level+1; i++ {
-		tmp2, tmp1 := polyStandard.Coeffs[i], polyConjugateInvariant.Coeffs[i]
+	for i := range r {
+		tmp2, tmp1 := polyStandard.At(i), polyConjugateInvariant.At(i)
 		copy(tmp2, tmp1)
 		for idx, jdx := N-1, N; jdx < 2*N; idx, jdx = idx-1, jdx+1 {
 			tmp2[jdx] = tmp1[idx]
@@ -25,7 +25,7 @@ func (r Ring) UnfoldConjugateInvariantToStandard(polyConjugateInvariant, polySta
 // FoldStandardToConjugateInvariant folds [X]/(X^N+1) to [X+X^-1]/(X^N+1) in compressed form (N/2 coefficients).
 // Requires degree(polyConjugateInvariant) = 2*degree(polyStandard).
 // Requires that polyStandard and polyConjugateInvariant share the same moduli.
-func (r Ring) FoldStandardToConjugateInvariant(polyStandard Poly, permuteNTTIndexInv []uint64, polyConjugateInvariant Poly) {
+func (r RNSRing) FoldStandardToConjugateInvariant(polyStandard RNSPoly, permuteNTTIndexInv []uint64, polyConjugateInvariant RNSPoly) {
 
 	// Sanity check
 	if polyStandard.N() != 2*polyConjugateInvariant.N() {
@@ -34,17 +34,15 @@ func (r Ring) FoldStandardToConjugateInvariant(polyStandard Poly, permuteNTTInde
 
 	N := r.N()
 
-	level := r.level
-
 	r.AutomorphismNTTWithIndex(polyStandard, permuteNTTIndexInv, polyConjugateInvariant)
 
-	for i, s := range r.SubRings[:level+1] {
-		s.Add(polyConjugateInvariant.Coeffs[i][:N], polyStandard.Coeffs[i][:N], polyConjugateInvariant.Coeffs[i][:N])
+	for i, s := range r {
+		s.Add(polyConjugateInvariant.At(i)[:N], polyStandard.At(i)[:N], polyConjugateInvariant.At(i)[:N])
 	}
 }
 
 // PadDefaultRingToConjugateInvariant converts a polynomial in Z[X]/(X^N +1) to a polynomial in Z[X+X^-1]/(X^2N+1).
-func (r Ring) PadDefaultRingToConjugateInvariant(polyStandard Poly, IsNTT bool, polyConjugateInvariant Poly) {
+func (r RNSRing) PadDefaultRingToConjugateInvariant(polyStandard RNSPoly, IsNTT bool, polyConjugateInvariant RNSPoly) {
 
 	// Sanity check
 	if polyConjugateInvariant.N() != 2*polyStandard.N() {
@@ -53,12 +51,12 @@ func (r Ring) PadDefaultRingToConjugateInvariant(polyStandard Poly, IsNTT bool, 
 
 	N := polyStandard.N()
 
-	for i := 0; i < r.level+1; i++ {
-		qi := r.SubRings[i].Modulus
+	for i := range r {
+		qi := r[i].Modulus
 
-		copy(polyConjugateInvariant.Coeffs[i], polyStandard.Coeffs[i])
+		copy(polyConjugateInvariant.At(i), polyStandard.At(i))
 
-		tmp := polyConjugateInvariant.Coeffs[i]
+		tmp := polyConjugateInvariant.At(i)
 		if IsNTT {
 			for j := 0; j < N; j++ {
 				tmp[N-j-1] = tmp[j]

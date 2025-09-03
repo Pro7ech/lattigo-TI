@@ -6,9 +6,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/tuneinsight/lattigo/v6/utils/bignum"
+	"github.com/tuneinsight/lattigo/v6/utils/sampling"
+	"github.com/tuneinsight/lattigo/v6/utils/structs"
 )
 
-func BenchmarkRing(b *testing.B) {
+func BenchmarkRNSRing(b *testing.B) {
 
 	var err error
 
@@ -19,7 +21,7 @@ func BenchmarkRing(b *testing.B) {
 			b.Fatal(err)
 		}
 
-		benchGenRing(tc, b)
+		benchNewRNSRing(tc, b)
 		benchMarshalling(tc, b)
 		benchSampling(tc, b)
 		benchMontgomery(tc, b)
@@ -36,11 +38,11 @@ func BenchmarkRing(b *testing.B) {
 	}
 }
 
-func benchGenRing(tc *testParams, b *testing.B) {
+func benchNewRNSRing(tc *testParams, b *testing.B) {
 
-	b.Run(testString("GenRing", tc.ringQ), func(b *testing.B) {
+	b.Run(testString("NewRNSRing", tc.ringQ), func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
-			if _, err := NewRing(tc.ringQ.N(), tc.ringQ.ModuliChain()); err != nil {
+			if _, err := NewRNSRing(tc.ringQ.N(), tc.ringQ.ModuliChain()); err != nil {
 				b.Error(err)
 			}
 		}
@@ -51,7 +53,7 @@ func benchMarshalling(tc *testParams, b *testing.B) {
 
 	var err error
 
-	p := tc.uniformSamplerQ.ReadNew()
+	p := tc.uniformSamplerQ.ReadNew(tc.ringQ.N())
 
 	b.Run(testString("Marshalling/MarshalPoly", tc.ringQ), func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
@@ -77,11 +79,11 @@ func benchMarshalling(tc *testParams, b *testing.B) {
 
 func benchSampling(tc *testParams, b *testing.B) {
 
-	pol := tc.ringQ.NewPoly()
+	pol := tc.ringQ.NewRNSPoly()
 
 	b.Run(testString("Sampling/Gaussian", tc.ringQ), func(b *testing.B) {
 
-		sampler, err := NewSampler(tc.prng, tc.ringQ, DiscreteGaussian{Sigma: DefaultSigma, Bound: DefaultBound}, false)
+		sampler, err := NewSampler(sampling.NewSource([32]byte{}), tc.ringQ.ModuliChain(), &DiscreteGaussian{Sigma: DefaultSigma, Bound: DefaultBound})
 		require.NoError(b, err)
 
 		for i := 0; i < b.N; i++ {
@@ -91,7 +93,7 @@ func benchSampling(tc *testParams, b *testing.B) {
 
 	b.Run(testString("Sampling/Ternary/0.3", tc.ringQ), func(b *testing.B) {
 
-		sampler, err := NewSampler(tc.prng, tc.ringQ, Ternary{P: 1.0 / 3}, true)
+		sampler, err := NewSampler(sampling.NewSource([32]byte{}), tc.ringQ.ModuliChain(), &Ternary{P: 1.0 / 3})
 		require.NoError(b, err)
 
 		for i := 0; i < b.N; i++ {
@@ -101,7 +103,7 @@ func benchSampling(tc *testParams, b *testing.B) {
 
 	b.Run(testString("Sampling/Ternary/0.5", tc.ringQ), func(b *testing.B) {
 
-		sampler, err := NewSampler(tc.prng, tc.ringQ, Ternary{P: 0.5}, true)
+		sampler, err := NewSampler(sampling.NewSource([32]byte{}), tc.ringQ.ModuliChain(), &Ternary{P: 0.5})
 		require.NoError(b, err)
 
 		for i := 0; i < b.N; i++ {
@@ -111,7 +113,7 @@ func benchSampling(tc *testParams, b *testing.B) {
 
 	b.Run(testString("Sampling/Ternary/sparse128", tc.ringQ), func(b *testing.B) {
 
-		sampler, err := NewSampler(tc.prng, tc.ringQ, Ternary{H: 128}, true)
+		sampler, err := NewSampler(sampling.NewSource([32]byte{}), tc.ringQ.ModuliChain(), &Ternary{H: 128})
 		require.NoError(b, err)
 
 		for i := 0; i < b.N; i++ {
@@ -121,7 +123,7 @@ func benchSampling(tc *testParams, b *testing.B) {
 
 	b.Run(testString("Sampling/Uniform", tc.ringQ), func(b *testing.B) {
 
-		sampler, err := NewSampler(tc.prng, tc.ringQ, Uniform{}, true)
+		sampler, err := NewSampler(sampling.NewSource([32]byte{}), tc.ringQ.ModuliChain(), &Uniform{})
 		require.NoError(b, err)
 
 		for i := 0; i < b.N; i++ {
@@ -132,7 +134,7 @@ func benchSampling(tc *testParams, b *testing.B) {
 
 func benchMontgomery(tc *testParams, b *testing.B) {
 
-	p := tc.uniformSamplerQ.ReadNew()
+	p := tc.uniformSamplerQ.ReadNew(tc.ringQ.N())
 
 	b.Run(testString("Montgomery/MForm", tc.ringQ), func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
@@ -149,8 +151,8 @@ func benchMontgomery(tc *testParams, b *testing.B) {
 
 func benchMulCoeffs(tc *testParams, b *testing.B) {
 
-	p0 := tc.uniformSamplerQ.ReadNew()
-	p1 := tc.uniformSamplerQ.ReadNew()
+	p0 := tc.uniformSamplerQ.ReadNew(tc.ringQ.N())
+	p1 := tc.uniformSamplerQ.ReadNew(tc.ringQ.N())
 
 	b.Run(testString("MulCoeffs/Montgomery", tc.ringQ), func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
@@ -179,8 +181,8 @@ func benchMulCoeffs(tc *testParams, b *testing.B) {
 
 func benchAddCoeffs(tc *testParams, b *testing.B) {
 
-	p0 := tc.uniformSamplerQ.ReadNew()
-	p1 := tc.uniformSamplerQ.ReadNew()
+	p0 := tc.uniformSamplerQ.ReadNew(tc.ringQ.N())
+	p1 := tc.uniformSamplerQ.ReadNew(tc.ringQ.N())
 
 	b.Run(testString("AddCoeffs/Add", tc.ringQ), func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
@@ -197,8 +199,8 @@ func benchAddCoeffs(tc *testParams, b *testing.B) {
 
 func benchSubCoeffs(tc *testParams, b *testing.B) {
 
-	p0 := tc.uniformSamplerQ.ReadNew()
-	p1 := tc.uniformSamplerQ.ReadNew()
+	p0 := tc.uniformSamplerQ.ReadNew(tc.ringQ.N())
+	p1 := tc.uniformSamplerQ.ReadNew(tc.ringQ.N())
 
 	b.Run(testString("SubCoeffs/Sub", tc.ringQ), func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
@@ -215,7 +217,7 @@ func benchSubCoeffs(tc *testParams, b *testing.B) {
 
 func benchNegCoeffs(tc *testParams, b *testing.B) {
 
-	p0 := tc.uniformSamplerQ.ReadNew()
+	p0 := tc.uniformSamplerQ.ReadNew(tc.ringQ.N())
 
 	b.Run(testString("NegCoeffs", tc.ringQ), func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
@@ -226,10 +228,10 @@ func benchNegCoeffs(tc *testParams, b *testing.B) {
 
 func benchMulScalar(tc *testParams, b *testing.B) {
 
-	p := tc.uniformSamplerQ.ReadNew()
+	p := tc.uniformSamplerQ.ReadNew(tc.ringQ.N())
 
-	rand1 := RandUniform(tc.prng, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF)
-	rand2 := RandUniform(tc.prng, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF)
+	rand1 := tc.uniformSamplerQ.Source.Uint64()
+	rand2 := tc.uniformSamplerQ.Source.Uint64()
 
 	scalarBigint := bignum.NewInt(rand1)
 	scalarBigint.Mul(scalarBigint, bignum.NewInt(rand2))
@@ -249,37 +251,37 @@ func benchMulScalar(tc *testParams, b *testing.B) {
 
 func benchExtendBasis(tc *testParams, b *testing.B) {
 
-	basisExtender := NewBasisExtender(tc.ringQ, tc.ringP)
+	p0 := tc.uniformSamplerQ.ReadNew(tc.ringQ.N())
+	p1 := tc.uniformSamplerP.ReadNew(tc.ringQ.N())
 
-	p0 := tc.uniformSamplerQ.ReadNew()
-	p1 := tc.uniformSamplerP.ReadNew()
-
-	levelQ := tc.ringQ.MaxLevel()
-	levelP := tc.ringP.MaxLevel()
+	buffQ := tc.ringQ.NewRNSPoly()
+	buffP := tc.ringP.NewRNSPoly()
 
 	b.Run(fmt.Sprintf("ExtendBasis/ModUp/N=%d/limbsQ=%d/limbsP=%d", tc.ringQ.N(), tc.ringQ.ModuliChainLength(), tc.ringP.ModuliChainLength()), func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
-			basisExtender.ModUpQtoP(levelQ, levelP, p0, p1)
+			tc.ringQ.ModUp(tc.ringP, p0, buffQ, p1)
 		}
 	})
 
 	b.Run(fmt.Sprintf("ExtendBasis/ModDown/N=%d/limbsQ=%d/limbsP=%d", tc.ringQ.N(), tc.ringQ.ModuliChainLength(), tc.ringP.ModuliChainLength()), func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
-			basisExtender.ModDownQPtoQ(levelQ, levelP, p0, p1, p0)
+			tc.ringQ.ModDown(tc.ringP, p0, p1, buffQ, buffP, p0)
 		}
 	})
 
 	b.Run(fmt.Sprintf("ExtendBasis/ModDownNTT/N=%d/limbsQ=%d/limbsP=%d", tc.ringQ.N(), tc.ringQ.ModuliChainLength(), tc.ringP.ModuliChainLength()), func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
-			basisExtender.ModDownQPtoQNTT(levelQ, levelP, p0, p1, p0)
+			tc.ringQ.ModDownNTT(tc.ringP, p0, p1, buffQ, buffP, p0)
 		}
 	})
 }
 
 func benchDivByLastModulus(tc *testParams, b *testing.B) {
 
-	p0 := tc.uniformSamplerQ.ReadNew()
-	p1 := tc.ringQ.AtLevel(p0.Level() - 1).NewPoly()
+	p0 := tc.uniformSamplerQ.ReadNew(tc.ringQ.N())
+	p1 := tc.ringQ.AtLevel(p0.Level() - 1).NewRNSPoly()
+
+	pool := structs.NewSyncPoolUint64(tc.ringQ.N())
 
 	b.Run(testString("DivByLastModulus/Floor", tc.ringQ), func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
@@ -289,19 +291,19 @@ func benchDivByLastModulus(tc *testParams, b *testing.B) {
 
 	b.Run(testString("DivByLastModulus/FloorNTT", tc.ringQ), func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
-			tc.ringQ.DivFloorByLastModulusNTT(p0, p1)
+			tc.ringQ.DivFloorByLastModulusNTT(p0, pool, p1)
 		}
 	})
 
 	b.Run(testString("DivByLastModulus/Round", tc.ringQ), func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
-			tc.ringQ.DivRoundByLastModulus(p0, p1)
+			tc.ringQ.DivRoundByLastModulus(p0, pool, p1)
 		}
 	})
 
 	b.Run(testString("DivByLastModulus/RoundNTT", tc.ringQ), func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
-			tc.ringQ.DivRoundByLastModulusNTT(p0, p1)
+			tc.ringQ.DivRoundByLastModulusNTT(p0, pool, p1)
 		}
 	})
 }
@@ -310,7 +312,7 @@ func benchBRed(tc *testParams, b *testing.B) {
 
 	var q, x, y uint64 = 1033576114481528833, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF
 
-	brc := GenBRedConstant(q)
+	brc := GetBRedConstant(q)
 
 	b.ResetTimer()
 
@@ -325,9 +327,9 @@ func benchMRed(tc *testParams, b *testing.B) {
 
 	var q, x, y uint64 = 1033576114481528833, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF
 
-	y = MForm(y, q, GenBRedConstant(q))
+	y = MForm(y, q, GetBRedConstant(q))
 
-	mrc := GenMRedConstant(q)
+	mrc := GetMRedConstant(q)
 
 	b.ResetTimer()
 
@@ -342,7 +344,7 @@ func benchBRedAdd(tc *testParams, b *testing.B) {
 
 	var q, x uint64 = 1033576114481528833, 0xFFFFFFFFFFFFFFFF
 
-	brc := GenBRedConstant(q)
+	brc := GetBRedConstant(q)
 
 	b.ResetTimer()
 

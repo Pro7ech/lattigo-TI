@@ -12,33 +12,32 @@ const ternarySamplerPrecision = uint64(56)
 
 // TernarySampler keeps the state of a polynomial sampler in the ternary distribution.
 type TernarySampler struct {
-	*baseSampler
+	Moduli []uint64
+	*sampling.Source
 	matrixProba  [2][ternarySamplerPrecision - 1]uint8
 	matrixValues [][3]uint64
 	invDensity   float64
 	hw           int
-	sample       func(poly Poly, f func(a, b, c uint64) uint64)
+	sample       func(source *sampling.Source, poly RNSPoly, f func(a, b, c uint64) uint64)
 }
 
-// NewTernarySampler creates a new instance of TernarySampler from a PRNG, the ring definition and the distribution
-// parameters (see type Ternary). If "montgomery" is set to true, polynomials read from this sampler are in Montgomery form.
-// WARNING: If the PRNG is deterministic/keyed (of type [sampling.KeyedPRNG]), *concurrent* calls to the sampler will not necessarily result in a deterministic output.
-func NewTernarySampler(prng sampling.PRNG, baseRing *Ring, X Ternary, montgomery bool) (ts *TernarySampler, err error) {
-	ts = new(TernarySampler)
-	ts.baseSampler = &baseSampler{}
-	ts.baseRing = baseRing
-	ts.prng = prng
-	ts.initializeMatrix(montgomery)
+// NewTernarySampler creates a new instance of [TernarySampler] from a [sampling.Source],
+// a moduli chain and and a ternary distribution parameters (see type [Ternary]).
+func NewTernarySampler(source *sampling.Source, moduli []uint64, X Ternary) (s *TernarySampler, err error) {
+	s = new(TernarySampler)
+	s.Moduli = moduli
+	s.Source = source
+	s.initializeMatrix()
 	switch {
 	case X.P != 0 && X.H == 0:
-		ts.invDensity = 1 - X.P
-		ts.sample = ts.sampleProba
-		if ts.invDensity != 0.5 {
-			ts.computeMatrixTernary(ts.invDensity)
+		s.invDensity = 1 - X.P
+		s.sample = s.sampleProba
+		if s.invDensity != 0.5 {
+			s.computeMatrixTernary(s.invDensity)
 		}
 	case X.P == 0 && X.H != 0:
-		ts.hw = X.H
-		ts.sample = ts.sampleSparse
+		s.hw = X.H
+		s.sample = s.sampleSparse
 	default:
 		return nil, fmt.Errorf("invalid TernaryDistribution: at exactly one of (H, P) should be > 0")
 	}
@@ -46,64 +45,73 @@ func NewTernarySampler(prng sampling.PRNG, baseRing *Ring, X Ternary, montgomery
 	return
 }
 
+// GetSource returns the underlying [sampling.Source] used by the sampler.
+func (s TernarySampler) GetSource() *sampling.Source {
+	return s.Source
+}
+
+// WithSource returns an instance of the underlying sampler with
+// a new [sampling.Source].
+// It can be used concurrently with the original sampler.
+func (s TernarySampler) WithSource(source *sampling.Source) Sampler {
+	return &TernarySampler{
+		Moduli:       s.Moduli,
+		Source:       source,
+		matrixProba:  s.matrixProba,
+		matrixValues: s.matrixValues,
+		invDensity:   s.invDensity,
+		hw:           s.hw,
+		sample:       s.sample,
+	}
+}
+
 // AtLevel returns an instance of the target TernarySampler to sample at the given level.
 // The returned sampler cannot be used concurrently to the original sampler.
-func (ts *TernarySampler) AtLevel(level int) Sampler {
+func (s TernarySampler) AtLevel(level int) Sampler {
 	return &TernarySampler{
-		baseSampler:  ts.baseSampler.AtLevel(level),
-		matrixProba:  ts.matrixProba,
-		matrixValues: ts.matrixValues,
-		invDensity:   ts.invDensity,
-		hw:           ts.hw,
-		sample:       ts.sample,
+		Moduli:       s.Moduli[:level+1],
+		Source:       s.Source,
+		matrixProba:  s.matrixProba,
+		matrixValues: s.matrixValues,
+		invDensity:   s.invDensity,
+		hw:           s.hw,
+		sample:       s.sample,
 	}
 }
 
 // Read samples a polynomial into pol.
-func (ts *TernarySampler) Read(pol Poly) {
-	ts.sample(pol, func(a, b, c uint64) uint64 {
+func (s *TernarySampler) Read(pol RNSPoly) {
+	s.sample(s.Source, pol, func(a, b, c uint64) uint64 {
 		return b
 	})
 }
 
 // ReadNew allocates and samples a polynomial at the max level.
-func (ts *TernarySampler) ReadNew() (pol Poly) {
-	pol = ts.baseRing.NewPoly()
-	ts.Read(pol)
+func (s *TernarySampler) ReadNew(N int) (pol RNSPoly) {
+	pol = NewRNSPoly(N, len(s.Moduli)-1)
+	s.Read(pol)
 	return pol
 }
 
-func (ts *TernarySampler) ReadAndAdd(pol Poly) {
-	ts.sample(pol, func(a, b, c uint64) uint64 {
+func (s *TernarySampler) ReadAndAdd(pol RNSPoly) {
+	s.sample(s.Source, pol, func(a, b, c uint64) uint64 {
 		return CRed(a+b, c)
 	})
 }
 
-func (ts *TernarySampler) initializeMatrix(montgomery bool) {
-	ts.matrixValues = make([][3]uint64, ts.baseRing.ModuliChainLength())
-
+func (s *TernarySampler) initializeMatrix() {
+	s.matrixValues = make([][3]uint64, len(s.Moduli))
 	// [0] = 0
 	// [1] = 1 * 2^64 mod qi
 	// [2] = (qi - 1) * 2^64 mod qi
-
-	for i, s := range ts.baseRing.SubRings {
-
-		modulus := s.Modulus
-		brc := s.BRedConstant
-
-		ts.matrixValues[i][0] = 0
-
-		if montgomery {
-			ts.matrixValues[i][1] = MForm(1, modulus, brc)
-			ts.matrixValues[i][2] = MForm(modulus-1, modulus, brc)
-		} else {
-			ts.matrixValues[i][1] = 1
-			ts.matrixValues[i][2] = modulus - 1
-		}
+	for i, qi := range s.Moduli {
+		s.matrixValues[i][0] = 0
+		s.matrixValues[i][1] = 1
+		s.matrixValues[i][2] = qi - 1
 	}
 }
 
-func (ts *TernarySampler) computeMatrixTernary(p float64) {
+func (s *TernarySampler) computeMatrixTernary(p float64) {
 	var g float64
 	var x uint64
 
@@ -112,8 +120,7 @@ func (ts *TernarySampler) computeMatrixTernary(p float64) {
 	x = uint64(g)
 
 	for j := uint64(0); j < ternarySamplerPrecision-1; j++ {
-		/* #nosec G115 -- value is 1 bit */
-		ts.matrixProba[0][j] = uint8((x >> (ternarySamplerPrecision - j - 1)) & 1)
+		s.matrixProba[0][j] = uint8((x >> (ternarySamplerPrecision - j - 1)) & 1)
 	}
 
 	g = 1 - p
@@ -121,16 +128,15 @@ func (ts *TernarySampler) computeMatrixTernary(p float64) {
 	x = uint64(g)
 
 	for j := uint64(0); j < ternarySamplerPrecision-1; j++ {
-		/* #nosec G115 -- value is 1 bit */
-		ts.matrixProba[1][j] = uint8((x >> (ternarySamplerPrecision - j - 1)) & 1)
+		s.matrixProba[1][j] = uint8((x >> (ternarySamplerPrecision - j - 1)) & 1)
 	}
 
 }
 
-func (ts *TernarySampler) sampleProba(pol Poly, f func(a, b, c uint64) uint64) {
+func (s *TernarySampler) sampleProba(source *sampling.Source, pol RNSPoly, f func(a, b, c uint64) uint64) {
 
 	// Sanity check for invalid parameters
-	if ts.invDensity == 0 {
+	if s.invDensity == 0 {
 		panic("cannot sample -> p = 0")
 	}
 
@@ -138,23 +144,23 @@ func (ts *TernarySampler) sampleProba(pol Poly, f func(a, b, c uint64) uint64) {
 	var sign uint64
 	var index uint64
 
-	moduli := ts.baseRing.ModuliChain()[:ts.baseRing.Level()+1]
+	moduli := s.Moduli
 
-	N := ts.baseRing.N()
+	N := pol.N()
 
-	lut := ts.matrixValues
+	lut := s.matrixValues
 
-	if ts.invDensity == 0.5 {
+	if s.invDensity == 0.5 {
 
 		randomBytesCoeffs := make([]byte, N>>3)
 		randomBytesSign := make([]byte, N>>3)
 
-		if _, err := ts.prng.Read(randomBytesCoeffs); err != nil {
+		if _, err := source.Read(randomBytesCoeffs); err != nil {
 			// Sanity check, this error should not happen.
 			panic(err)
 		}
 
-		if _, err := ts.prng.Read(randomBytesSign); err != nil {
+		if _, err := source.Read(randomBytesSign); err != nil {
 			// Sanity check, this error should not happen.
 			panic(err)
 		}
@@ -166,7 +172,7 @@ func (ts *TernarySampler) sampleProba(pol Poly, f func(a, b, c uint64) uint64) {
 			index = (coeff & (sign ^ 1)) | ((sign & coeff) << 1)
 
 			for j, qi := range moduli {
-				pol.Coeffs[j][i] = f(pol.Coeffs[j][i], lut[j][index], qi)
+				pol.At(j)[i] = f(pol.At(j)[i], lut[j][index], qi)
 			}
 		}
 
@@ -177,62 +183,67 @@ func (ts *TernarySampler) sampleProba(pol Poly, f func(a, b, c uint64) uint64) {
 		pointer := uint8(0)
 		var bytePointer int
 
-		if _, err := ts.prng.Read(randomBytes); err != nil {
+		if _, err := source.Read(randomBytes); err != nil {
 			// Sanity check, this error should not happen.
 			panic(err)
 		}
 
 		for i := 0; i < N; i++ {
 
-			coeff, sign, randomBytes, pointer, bytePointer = ts.kysampling(ts.prng, randomBytes, pointer, bytePointer, N)
+			coeff, sign, randomBytes, pointer, bytePointer = kysampling(source, s.matrixProba, randomBytes, pointer, bytePointer, N)
 
 			index = (coeff & (sign ^ 1)) | ((sign & coeff) << 1)
 
 			for j, qi := range moduli {
-				pol.Coeffs[j][i] = f(pol.Coeffs[j][i], lut[j][index], qi)
+				pol.At(j)[i] = f(pol.At(j)[i], lut[j][index], qi)
 			}
 		}
 	}
 }
 
-func (ts *TernarySampler) sampleSparse(pol Poly, f func(a, b, c uint64) uint64) {
+func (s *TernarySampler) sampleSparse(source *sampling.Source, pol RNSPoly, f func(a, b, c uint64) uint64) {
 
-	N := ts.baseRing.N()
+	N := pol.N()
 
-	if ts.hw > N {
-		ts.hw = N
+	if s.hw > N {
+		s.hw = N
 	}
 
 	var mask, j uint64
 	var coeff uint8
 
-	moduli := ts.baseRing.ModuliChain()[:ts.baseRing.Level()+1]
+	moduli := s.Moduli
 
 	index := make([]int, N)
 	for i := 0; i < N; i++ {
 		index[i] = i
 	}
 
-	randomBytes := make([]byte, (uint64(math.Ceil(float64(ts.hw) / 8.0)))) // We sample ceil(hw/8) bytes
-	pointer := uint8(0)
+	// ceil(hw/8) bytes
+	size := (s.hw + 7) >> 3
 
-	if _, err := ts.prng.Read(randomBytes); err != nil {
+	// Padds to the next multiple of 8
+	size += size & 7
+
+	randomBytes := make([]byte, size)
+
+	if _, err := source.Read(randomBytes); err != nil {
 		// Sanity check, this error should not happen.
 		panic(err)
 	}
 
-	coeffs := pol.Coeffs
+	var ptr uint8
 
-	m := ts.matrixValues
+	coeffs := pol
 
-	for i := 0; i < ts.hw; i++ {
-		/* #nosec G115 -- N-i and bits(N-i) cannot be negative */
+	m := s.matrixValues
+
+	for i := 0; i < s.hw; i++ {
 		mask = (1 << uint64(bits.Len64(uint64(N-i)))) - 1 // rejection sampling of a random variable between [0, len(index)]
 
-		j = randInt32(ts.prng, mask)
-		/* #nosec G115 -- N-i cannot be negative */
+		j = source.Uint64() & mask
 		for j >= uint64(N-i) {
-			j = randInt32(ts.prng, mask)
+			j = source.Uint64() & mask
 		}
 
 		coeff = (uint8(randomBytes[0]) >> (i & 7)) & 1 // random binary digit [0, 1] from the random bytes (0 = 1, 1 = -1)
@@ -247,11 +258,11 @@ func (ts *TernarySampler) sampleSparse(pol Poly, f func(a, b, c uint64) uint64) 
 		index[j] = index[len(index)-1]
 		index = index[:len(index)-1]
 
-		pointer++
+		ptr++
 
-		if pointer == 8 {
+		if ptr == 8 {
 			randomBytes = randomBytes[1:]
-			pointer = 0
+			ptr = 0
 		}
 	}
 
@@ -263,13 +274,13 @@ func (ts *TernarySampler) sampleSparse(pol Poly, f func(a, b, c uint64) uint64) 
 }
 
 // kysampling uses the binary expansion and random bytes matrix to sample a discrete Gaussian value and its sign.
-func (ts *TernarySampler) kysampling(prng sampling.PRNG, randomBytes []byte, pointer uint8, bytePointer, byteLength int) (uint64, uint64, []byte, uint8, int) {
+func kysampling(source *sampling.Source, matrixProba [2][ternarySamplerPrecision - 1]uint8, randomBytes []byte, pointer uint8, bytePointer, byteLength int) (uint64, uint64, []byte, uint8, int) {
 
 	var sign uint8
 
 	d := 0
 	col := 0
-	colLen := len(ts.matrixProba)
+	colLen := len(matrixProba)
 
 	for {
 
@@ -280,13 +291,14 @@ func (ts *TernarySampler) kysampling(prng sampling.PRNG, randomBytes []byte, poi
 
 			// There is small probability that it will get out of the bound, then
 			// rerun until it gets a proper output
+
 			if d > colLen-1 {
-				return ts.kysampling(prng, randomBytes, i, bytePointer, byteLength)
+				return kysampling(source, matrixProba, randomBytes, i, bytePointer, byteLength)
 			}
 
 			for row := colLen - 1; row >= 0; row-- {
 
-				d -= int(ts.matrixProba[row][col])
+				d -= int(matrixProba[row][col])
 
 				if d == -1 {
 
@@ -298,7 +310,7 @@ func (ts *TernarySampler) kysampling(prng sampling.PRNG, randomBytes []byte, poi
 
 						if bytePointer >= byteLength {
 							bytePointer = 0
-							if _, err := prng.Read(randomBytes); err != nil {
+							if _, err := source.Read(randomBytes); err != nil {
 								// Sanity check, this error should not happen.
 								panic(err)
 							}
@@ -312,7 +324,6 @@ func (ts *TernarySampler) kysampling(prng sampling.PRNG, randomBytes []byte, poi
 						sign = uint8(randomBytes[bytePointer]>>(i+1)) & 1
 					}
 
-					/* #nosec G115 -- row and sign cannot be negative */
 					return uint64(row), uint64(sign), randomBytes, pointer + 1, bytePointer
 				}
 			}
@@ -327,7 +338,7 @@ func (ts *TernarySampler) kysampling(prng sampling.PRNG, randomBytes []byte, poi
 
 		if bytePointer >= byteLength {
 			bytePointer = 0
-			if _, err := prng.Read(randomBytes); err != nil {
+			if _, err := source.Read(randomBytes); err != nil {
 				// Sanity check, this error should not happen.
 				panic(err)
 			}

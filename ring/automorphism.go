@@ -36,7 +36,7 @@ func AutomorphismNTTIndex(N int, NthRoot, GalEl uint64) (index []uint64, err err
 // AutomorphismNTT applies the automorphism X^{i} -> X^{i*gen} on a polynomial in the NTT domain.
 // It must be noted that the result cannot be in-place.
 func (r Ring) AutomorphismNTT(polIn Poly, gen uint64, polOut Poly) {
-	index, err := AutomorphismNTTIndex(r.N(), r.NthRoot(), gen)
+	index, err := AutomorphismNTTIndex(r.N, r.NthRoot, gen)
 	// Sanity check, this error should not happen.
 	if err != nil {
 		panic(err)
@@ -49,30 +49,23 @@ func (r Ring) AutomorphismNTT(polIn Poly, gen uint64, polOut Poly) {
 // It must be noted that the result cannot be in-place.
 func (r Ring) AutomorphismNTTWithIndex(polIn Poly, index []uint64, polOut Poly) {
 
-	level := r.level
-
-	N := r.N()
+	N := r.N
 
 	for j := 0; j < N; j = j + 8 {
 
 		/* #nosec G103 -- behavior and consequences well understood, possible buffer overflow if len(index)%8 != 0  */
 		x := (*[8]uint64)(unsafe.Pointer(&index[j]))
+		/* #nosec G103 -- behavior and consequences well understood, possible buffer overflow if len(polOut.Coeffs)%8 != 0 */
+		z := (*[8]uint64)(unsafe.Pointer(&polOut[j]))
 
-		for i := 0; i < level+1; i++ {
-
-			/* #nosec G103 -- behavior and consequences well understood, possible buffer overflow if len(polOut.Coeffs)%8 != 0 */
-			z := (*[8]uint64)(unsafe.Pointer(&polOut.Coeffs[i][j]))
-			y := polIn.Coeffs[i]
-
-			z[0] = y[x[0]]
-			z[1] = y[x[1]]
-			z[2] = y[x[2]]
-			z[3] = y[x[3]]
-			z[4] = y[x[4]]
-			z[5] = y[x[5]]
-			z[6] = y[x[6]]
-			z[7] = y[x[7]]
-		}
+		z[0] = polIn[x[0]]
+		z[1] = polIn[x[1]]
+		z[2] = polIn[x[2]]
+		z[3] = polIn[x[3]]
+		z[4] = polIn[x[4]]
+		z[5] = polIn[x[5]]
+		z[6] = polIn[x[6]]
+		z[7] = polIn[x[7]]
 	}
 }
 
@@ -81,30 +74,23 @@ func (r Ring) AutomorphismNTTWithIndex(polIn Poly, index []uint64, polOut Poly) 
 // The result of the automorphism is added on polOut.
 func (r Ring) AutomorphismNTTWithIndexThenAddLazy(polIn Poly, index []uint64, polOut Poly) {
 
-	level := r.level
-
-	N := r.N()
+	N := r.N
 
 	for j := 0; j < N; j = j + 8 {
 
 		/* #nosec G103 -- behavior and consequences well understood, possible buffer overflow if len(index)%8 != 0 */
 		x := (*[8]uint64)(unsafe.Pointer(&index[j]))
+		/* #nosec G103 -- behavior and consequences well understood, possible buffer overflow if len(polOut.Coeffs)%8 != 0 */
+		z := (*[8]uint64)(unsafe.Pointer(&polOut[j]))
 
-		for i := 0; i < level+1; i++ {
-
-			/* #nosec G103 -- behavior and consequences well understood, possible buffer overflow if len(polOut.Coeffs)%8 != 0 */
-			z := (*[8]uint64)(unsafe.Pointer(&polOut.Coeffs[i][j]))
-			y := polIn.Coeffs[i]
-
-			z[0] += y[x[0]]
-			z[1] += y[x[1]]
-			z[2] += y[x[2]]
-			z[3] += y[x[3]]
-			z[4] += y[x[4]]
-			z[5] += y[x[5]]
-			z[6] += y[x[6]]
-			z[7] += y[x[7]]
-		}
+		z[0] += polIn[x[0]]
+		z[1] += polIn[x[1]]
+		z[2] += polIn[x[2]]
+		z[3] += polIn[x[3]]
+		z[4] += polIn[x[4]]
+		z[5] += polIn[x[5]]
+		z[6] += polIn[x[6]]
+		z[7] += polIn[x[7]]
 	}
 }
 
@@ -114,16 +100,13 @@ func (r Ring) Automorphism(polIn Poly, gen uint64, polOut Poly) {
 
 	var mask, index, indexRaw, logN, tmp uint64
 
-	/* #nosec G115 -- N cannot be negative */
-	N := uint64(r.N())
-
-	level := r.level
+	N := uint64(r.N)
+	Modulus := r.Modulus
 
 	if r.Type() == ConjugateInvariant {
 
 		mask = 2*N - 1
 
-		/* #nosec G115 -- bitsize cannot be negative */
 		logN = uint64(bits.Len64(mask))
 
 		// TODO: find a more efficient way to do
@@ -147,9 +130,7 @@ func (r Ring) Automorphism(polIn Poly, gen uint64, polOut Poly) {
 					tmp ^= 1        // Negate
 				}
 
-				for j, s := range r.SubRings[:level+1] {
-					polOut.Coeffs[j][index] = polIn.Coeffs[j][idx]*(tmp^1) | (s.Modulus-polIn.Coeffs[j][idx])*tmp
-				}
+				polOut[index] = polIn[idx]*(tmp^1) | (Modulus-polIn[idx])*tmp
 			}
 		}
 
@@ -157,7 +138,6 @@ func (r Ring) Automorphism(polIn Poly, gen uint64, polOut Poly) {
 
 		mask = N - 1
 
-		/* #nosec G115 -- bitsize cannot be negative */
 		logN = uint64(bits.Len64(mask))
 
 		for i := uint64(0); i < N; i++ {
@@ -168,9 +148,7 @@ func (r Ring) Automorphism(polIn Poly, gen uint64, polOut Poly) {
 
 			tmp = (indexRaw >> logN) & 1
 
-			for j, s := range r.SubRings[:level+1] {
-				polOut.Coeffs[j][index] = polIn.Coeffs[j][i]*(tmp^1) | (s.Modulus-polIn.Coeffs[j][i])*tmp
-			}
+			polOut[index] = polIn[i]*(tmp^1) | (Modulus-polIn[i])*tmp
 		}
 	}
 }
